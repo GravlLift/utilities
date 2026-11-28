@@ -51,7 +51,7 @@ export type NonNullableFetcher<
       fetchMapFn: (
         keys: TKey[],
         ...args: [...TAdditionalArgs, AbortSignal]
-      ) => Map<TKey, Promise<TCacheItem | null>>;
+      ) => Map<TKey, Promise<TCacheItem>>;
     };
 
 export type Fetchers<
@@ -166,10 +166,9 @@ export class LayerCache<
             const result = await fetch.fetchManyFn([key], ...args);
             item = fetch.resultSelector(result, key);
           } else {
-            const resultMap = fetch.fetchMapFn([key], ...args);
-            item = (await resultMap.get(key)) ?? null;
+            item = (await fetch.fetchMapFn([key], ...args).get(key)) ?? null;
           }
-          if (item !== null) {
+          if (item != null) {
             return item;
           }
         } catch (err) {
@@ -229,7 +228,11 @@ export class LayerCache<
     }
 
     if (!fetchers.length) {
-      throw new Error('No fetcher returned a valid item.');
+      for (const promise of keyPromisesMap.values()) {
+        promise.reject(new Error('No fetcher returned a valid item.'));
+      }
+      keyPromisesMap.clear();
+      return;
     }
 
     const [fetcher, ...rest] = fetchers;
@@ -237,11 +240,13 @@ export class LayerCache<
       const fetchOnFn = fetcher.fetchOneFn;
       Promise.all(
         Array.from(keyPromisesMap).map(([key, resolvablePromise]) =>
-          fetchOnFn(key, ...args)
+          Promise.resolve()
+            .then(() => fetchOnFn(key, ...args))
             .catch((err) => {
               if (rest.length === 0) {
-                // This is the last fetcher, re-throw the error
-                throw err;
+                resolvablePromise.reject(err);
+                keyPromisesMap.delete(key);
+                return null;
               } else {
                 // Other fetchers may succeed, log and continue
                 console.error(err);
@@ -249,7 +254,7 @@ export class LayerCache<
               }
             })
             .then((item) => {
-              if (item !== null) {
+              if (item != null) {
                 resolvablePromise.resolve(item);
                 keyPromisesMap.delete(key);
               }
@@ -275,12 +280,12 @@ export class LayerCache<
         throw new Error('No result selector provided for fetcher.');
       }
 
-      fetcher
-        .fetchManyFn(keys, ...args)
+      Promise.resolve()
+        .then(() => fetcher.fetchManyFn(keys, ...args))
         .then((results) => {
           for (const [key, promise] of keyPromisesMap) {
             const result = resultSelector(results, key);
-            if (result !== null) {
+            if (result != null) {
               promise.resolve(result);
               keyPromisesMap.delete(key);
             }
@@ -288,8 +293,11 @@ export class LayerCache<
         })
         .catch((err) => {
           if (rest.length === 0) {
-            // This is the last fetcher, re-throw the error
-            throw err;
+            for (const promise of keyPromisesMap.values()) {
+              promise.reject(err);
+            }
+            keyPromisesMap.clear();
+            return null;
           } else {
             // Other fetchers may succeed, log and continue
             console.error(err);
@@ -307,46 +315,54 @@ export class LayerCache<
         });
     } else {
       const keys = Array.from(keyPromisesMap.keys());
-      if (keys.length === 0) {
-        return;
-      }
-
-      const newMap = fetcher.fetchMapFn(keys, ...args);
-      for (const key of keys) {
-        const newPromise = newMap.get(key);
-        if (newPromise) {
-          newPromise
-            .then((result) => {
-              if (result !== null) {
-                const promise = keyPromisesMap.get(key);
-                if (promise) {
+      Promise.resolve()
+        .then(() => fetcher.fetchMapFn(keys, ...args))
+        .then((results) =>
+          Promise.all(
+            keys.map(async (key) => {
+              const promise = keyPromisesMap.get(key);
+              if (!promise) return;
+              try {
+                const result = await results.get(key);
+                if (result != null) {
                   promise.resolve(result);
                   keyPromisesMap.delete(key);
+                } else if (rest.length === 0) {
+                  promise.reject(
+                    new Error('No fetcher returned a valid item.')
+                  );
+                  keyPromisesMap.delete(key);
+                }
+              } catch (error) {
+                if (rest.length === 0) {
+                  promise.reject(error);
+                  keyPromisesMap.delete(key);
+                } else {
+                  console.error(error);
                 }
               }
             })
-            .catch((err) => {
-              if (rest.length === 0) {
-                // This is the last fetcher, re-throw the error
-                throw err;
-              } else {
-                // Other fetchers may succeed, log and continue
-                console.error(err);
-                return null;
-              }
-            });
-        }
-      }
-
-      Promise.all(Array.from(newMap.values())).then(() => {
-        if (keyPromisesMap.size) {
-          this.fetchChain(
-            keyPromisesMap,
-            rest as Fetchers<TCacheItem, TKey, TAdditionalArgs, TResult>,
-            args
-          );
-        }
-      });
+          )
+        )
+        .catch((error) => {
+          if (rest.length === 0) {
+            for (const promise of keyPromisesMap.values()) {
+              promise.reject(error);
+            }
+            keyPromisesMap.clear();
+          } else {
+            console.error(error);
+          }
+        })
+        .then(() => {
+          if (keyPromisesMap.size) {
+            this.fetchChain(
+              keyPromisesMap,
+              rest as Fetchers<TCacheItem, TKey, TAdditionalArgs, TResult>,
+              args
+            );
+          }
+        });
     }
   }
 
