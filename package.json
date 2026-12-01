@@ -13,5 +13,9 @@
     "expiry-map": "^2.0.0",
     "layered-loader": "^16.1.0",
     "luxon": "^3.7.2"
+  },
+  "devDependencies": {
+    "@azure/msal-node": "^3.8.10",
+    "@types/luxon": "^3.7.6"
   }
 }
