@@ -8,12 +8,12 @@ type CacheEntry<TCacheItem> = {
 };
 
 export class MemoryCache<
-    TCacheItem,
-    TKey,
-    TTransformedKey = string,
-    TAdditionalArgs extends unknown[] = [],
-    TResult = TCacheItem
-  >
+  TCacheItem,
+  TKey,
+  TTransformedKey = string,
+  TAdditionalArgs extends unknown[] = [],
+  TResult = TCacheItem,
+>
   extends BaseCache<TCacheItem, TKey, TTransformedKey, TAdditionalArgs, TResult>
   implements Cache<TCacheItem, TKey, TAdditionalArgs>
 {
@@ -42,7 +42,7 @@ export class MemoryCache<
           ) => Promise<TResult[]>;
           resultSelector: (items: TResult[], key: TKey) => TCacheItem;
         }
-    )
+    ),
   ) {
     super(options);
     if (options.cacheExpirationMs == null) {
@@ -51,6 +51,7 @@ export class MemoryCache<
       this.cache = new ExpiryMap(options.cacheExpirationMs);
     }
     this.rollingExpiration = options.rollingExpiration ?? false;
+    this.maxEntries = options.maxEntries;
   }
 
   protected getOne(
@@ -79,7 +80,7 @@ export class MemoryCache<
         fetchPromise = this.fetcher.fetchOneFn(
           key,
           ...restArgs,
-          abortSignalManager.signal
+          abortSignalManager.signal,
         );
       } else {
         const selector = this.fetcher.resultSelector;
@@ -89,7 +90,9 @@ export class MemoryCache<
       }
 
       fetchPromise = fetchPromise.catch((err) => {
-        this.cache.delete(transformedKey);
+        if (this.cache.get(transformedKey)?.promise === fetchPromise) {
+          this.cache.delete(transformedKey);
+        }
         throw err;
       });
 
@@ -131,7 +134,7 @@ export class MemoryCache<
         // Use the DOMException(message, name) signature for broader TS/lib support
         const domEx = new DOMException(
           `The operation was aborted.`,
-          'AbortError'
+          'AbortError',
         );
         // Attach cause when available without breaking typings
         (domEx as { cause: unknown }).cause = abortSignal.reason;
@@ -158,7 +161,9 @@ export class MemoryCache<
             promise: this.fetcher
               .fetchOneFn(key, ...restArgs, abortSignalManager.signal)
               .catch((err) => {
-                this.cache.delete(transformedKey);
+                if (this.cache.get(transformedKey) === cacheEntry) {
+                  this.cache.delete(transformedKey);
+                }
                 throw err;
               }),
             abortSignalManager,
@@ -171,7 +176,7 @@ export class MemoryCache<
         const baseFetch = this.fetcher.fetchManyFn(
           keysToFetch,
           ...restArgs,
-          abortSignalManager.signal
+          abortSignalManager.signal,
         );
         for (const key of keysToFetch) {
           const transformedKey = this.keyTransformer(key);
@@ -180,7 +185,9 @@ export class MemoryCache<
             promise: baseFetch
               .then((items) => selector(items, key))
               .catch((err) => {
-                this.cache.delete(transformedKey);
+                if (this.cache.get(transformedKey) === cacheEntry) {
+                  this.cache.delete(transformedKey);
+                }
                 throw err;
               }),
             abortSignalManager,
@@ -209,8 +216,10 @@ export class MemoryCache<
       if (this.rollingExpiration) {
         const transformedKey = this.keyTransformer(key);
         // Re-set the cache item to refresh the expiration/position
-        this.cache.delete(transformedKey);
-        this.cache.set(transformedKey, value!);
+        if (this.cache.get(transformedKey) === value) {
+          this.cache.delete(transformedKey);
+          this.cache.set(transformedKey, value);
+        }
       }
     }
 
@@ -223,6 +232,10 @@ export class MemoryCache<
       promise: Promise.resolve(value),
       abortSignalManager: new AbortSignalManager(),
     });
+    while (this.maxEntries && this.cache.size > this.maxEntries) {
+      const firstKey = this.cache.keys().next().value;
+      this.cache.delete(firstKey);
+    }
   }
 
   public delete(key: TKey) {

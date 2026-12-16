@@ -1,6 +1,84 @@
 import { MemoryCache } from './memory-cache';
 import { ResolvablePromise } from '../resolvable-promise';
 
+describe('MemoryCache entry limits', () => {
+  test('evicts the least recently used entry and bounds set', async () => {
+    const fetchOneFn = jest.fn(async (key: string) => key);
+    const cache = new MemoryCache({
+      maxEntries: 2,
+      rollingExpiration: true,
+      fetchOneFn,
+    });
+
+    await cache.get('first');
+    await cache.get('second');
+    await cache.get('first');
+    await cache.get('third');
+    await cache.get('first');
+    expect(fetchOneFn).toHaveBeenCalledTimes(3);
+    await cache.get('second');
+    expect(fetchOneFn).toHaveBeenCalledTimes(4);
+    cache.set('fourth', 'fourth');
+    await cache.get('third');
+    expect(fetchOneFn).toHaveBeenCalledTimes(5);
+  });
+
+  test('an evicted failed request does not delete a newer entry', async () => {
+    const pending = new ResolvablePromise<string>();
+    const fetchOneFn = jest
+      .fn()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue('new');
+    const cache = new MemoryCache<string, string>({
+      maxEntries: 1,
+      fetchOneFn,
+    });
+    const old = cache.get('first');
+    await cache.get('second');
+    await cache.get('first');
+    pending.reject(new Error('old failure'));
+    await expect(old).rejects.toThrow('old failure');
+    await expect(cache.get('first')).resolves.toBe('new');
+    expect(fetchOneFn).toHaveBeenCalledTimes(3);
+  });
+
+  test('batch requests respect limits with rolling expiration', async () => {
+    const fetchOneFn = jest.fn(async (key: string) => key);
+    const cache = new MemoryCache({
+      maxEntries: 2,
+      rollingExpiration: true,
+      fetchOneFn,
+    });
+    const results = cache.get(['first', 'second', 'third']);
+    await Promise.all(results.values());
+
+    await cache.get('second');
+    await cache.get('third');
+    expect(fetchOneFn).toHaveBeenCalledTimes(3);
+    await cache.get('first');
+    expect(fetchOneFn).toHaveBeenCalledTimes(4);
+  });
+
+  test('an evicted failed batch request does not delete a newer entry', async () => {
+    const pending = new ResolvablePromise<string>();
+    const fetchOneFn = jest
+      .fn()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue('new');
+    const cache = new MemoryCache<string, string>({
+      maxEntries: 1,
+      fetchOneFn,
+    });
+    const old = cache.get(['first']).get('first');
+    await cache.get('second');
+    await cache.get('first');
+    pending.reject(new Error('old failure'));
+    await expect(old).rejects.toThrow('old failure');
+    await expect(cache.get('first')).resolves.toBe('new');
+    expect(fetchOneFn).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('MemoryCache AbortSignal behavior', () => {
   let cache: MemoryCache<string, string>;
   let fetchFn: jest.Mock;
@@ -34,7 +112,7 @@ describe('MemoryCache AbortSignal behavior', () => {
 
     // The fetch should still be active since controller2 hasn't aborted
     expect(fetchFn.mock.calls[0][1]).not.toEqual(
-      expect.objectContaining({ aborted: true })
+      expect.objectContaining({ aborted: true }),
     );
 
     // Now abort the second caller
@@ -42,7 +120,7 @@ describe('MemoryCache AbortSignal behavior', () => {
 
     // Now the combined signal should be aborted since all callers aborted
     expect(fetchFn.mock.calls[0][1]).toEqual(
-      expect.objectContaining({ aborted: true })
+      expect.objectContaining({ aborted: true }),
     );
     fetchPromise.reject(new Error('AbortError'));
 
@@ -68,7 +146,7 @@ describe('MemoryCache AbortSignal behavior', () => {
 
     // The fetch should still be active since controller2 hasn't aborted
     expect(fetchFn.mock.calls[0][1]).not.toEqual(
-      expect.objectContaining({ aborted: true })
+      expect.objectContaining({ aborted: true }),
     );
 
     // Resolve the fetch for the remaining caller
@@ -146,7 +224,7 @@ describe('MemoryCache AbortSignal behavior', () => {
 
     // Request with already aborted signal should reject immediately
     expect(() => cache.get('test-key', controller.signal)).toThrow(
-      'Operation was aborted'
+      'Operation was aborted',
     );
 
     // Fetch function should not have been called

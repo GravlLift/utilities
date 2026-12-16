@@ -1,5 +1,23 @@
 import { LayerCache } from './layer-cache';
 
+test('LayerCache enforces its entry limit for single and batch fetches', async () => {
+  const fetchOneFn = jest.fn(async (key: string) => key);
+  const cache = new LayerCache<string, string>({
+    maxEntries: 2,
+    fetchers: [{ fetchOneFn }],
+  });
+
+  await cache.get('first');
+  await cache.get('second');
+  await cache.get('third');
+  expect(cache.has('first')).toBe(false);
+  const results = cache.get(['fourth', 'fifth']);
+  await Promise.all(results.values());
+  expect(cache.has('third')).toBe(false);
+  expect(cache.has('fourth')).toBe(true);
+  expect(cache.has('fifth')).toBe(true);
+});
+
 describe('LayerCache map fetchers', () => {
   test('fetches a single key from a map', async () => {
     const cache = new LayerCache<string, string>({
@@ -57,7 +75,7 @@ describe('LayerCache map fetchers', () => {
     await Promise.all([
       expect(results.get('found')).resolves.toBe('value'),
       expect(results.get('missing')).rejects.toThrow(
-        'No fetcher returned a valid item.'
+        'No fetcher returned a valid item.',
       ),
       expect(results.get('rejected')).rejects.toThrow('failed'),
     ]);
@@ -127,7 +145,7 @@ describe('LayerCache batch failures', () => {
     });
 
     await expect(cache.get(['key']).get('key')).rejects.toThrow(
-      'No fetcher returned a valid item.'
+      'No fetcher returned a valid item.',
     );
   });
 });

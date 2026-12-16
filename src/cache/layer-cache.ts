@@ -100,6 +100,7 @@ export class LayerCache<
       this.cache = new ExpiryMap(options.cacheExpirationMs);
     }
     this.rollingExpiration = options.rollingExpiration ?? false;
+    this.maxEntries = options.maxEntries;
     if (options.keyTransformer) {
       this.keyTransformer = options.keyTransformer;
     } else {
@@ -129,13 +130,13 @@ export class LayerCache<
       return this.getMany(
         keyOrKeys,
         ...(args.slice(0, -1) as TAdditionalArgs),
-        abortSignal
+        abortSignal,
       );
     } else {
       return this.getOne(
         keyOrKeys,
         ...(args.slice(0, -1) as TAdditionalArgs),
-        abortSignal
+        abortSignal,
       );
     }
   }
@@ -188,6 +189,7 @@ export class LayerCache<
       }
     })();
     this.cache.set(this.keyTransformer(key), promise);
+    this.prune();
     return promise;
   }
 
@@ -206,13 +208,14 @@ export class LayerCache<
 
     if (keysToFetch.length) {
       const additionalPromises = new Map<TKey, ResolvablePromise<TCacheItem>>(
-        keysToFetch.map((key) => [key, new ResolvablePromise()])
+        keysToFetch.map((key) => [key, new ResolvablePromise()]),
       );
       for (const [key, promise] of additionalPromises) {
         keyPromisesMap.set(key, promise);
         this.cache.set(this.keyTransformer(key), promise);
       }
       this.fetchChain(additionalPromises, this.fetchers, args);
+      this.prune();
     }
 
     return keyPromisesMap as Map<TKey, Promise<TCacheItem>>;
@@ -221,7 +224,7 @@ export class LayerCache<
   private fetchChain(
     keyPromisesMap: Map<TKey, ResolvablePromise<TCacheItem>>,
     fetchers: Fetchers<TCacheItem, TKey, TAdditionalArgs, TResult>,
-    args: [...TAdditionalArgs, AbortSignal]
+    args: [...TAdditionalArgs, AbortSignal],
   ): void {
     if (keyPromisesMap.size === 0) {
       return;
@@ -258,14 +261,14 @@ export class LayerCache<
                 resolvablePromise.resolve(item);
                 keyPromisesMap.delete(key);
               }
-            })
-        )
+            }),
+        ),
       ).then(() => {
         if (keyPromisesMap.size) {
           this.fetchChain(
             keyPromisesMap,
             rest as Fetchers<TCacheItem, TKey, TAdditionalArgs, TResult>,
-            args
+            args,
           );
         }
       });
@@ -309,7 +312,7 @@ export class LayerCache<
             this.fetchChain(
               keyPromisesMap,
               rest as Fetchers<TCacheItem, TKey, TAdditionalArgs, TResult>,
-              args
+              args,
             );
           }
         });
@@ -329,7 +332,7 @@ export class LayerCache<
                   keyPromisesMap.delete(key);
                 } else if (rest.length === 0) {
                   promise.reject(
-                    new Error('No fetcher returned a valid item.')
+                    new Error('No fetcher returned a valid item.'),
                   );
                   keyPromisesMap.delete(key);
                 }
@@ -341,8 +344,8 @@ export class LayerCache<
                   console.error(error);
                 }
               }
-            })
-          )
+            }),
+          ),
         )
         .catch((error) => {
           if (rest.length === 0) {
@@ -359,7 +362,7 @@ export class LayerCache<
             this.fetchChain(
               keyPromisesMap,
               rest as Fetchers<TCacheItem, TKey, TAdditionalArgs, TResult>,
-              args
+              args,
             );
           }
         });
